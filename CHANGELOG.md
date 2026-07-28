@@ -13,3 +13,10 @@ and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Exact settlement using actual usage, including bounded overage commits.
 - Process-local and PostgreSQL storage adapters.
 - Explicit expiration and compare-and-set bucket limits.
+- A typed package entry point for locating the shipped PostgreSQL schema.
+
+### Fixed
+
+- Hardened lease indexes and persisted-state validation against malformed data.
+- Preserved atomic outcomes across storage serialization and connection failures.
+- Kept PostgreSQL revisions and operational timestamps consistent under contention.

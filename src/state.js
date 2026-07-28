@@ -18,8 +18,23 @@ const isRecord = (value) =>
  * @param {string} field
  */
 const assertCounter = (value, field) => {
-  if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < 0) {
+  if (
+    !Number.isSafeInteger(value) ||
+    /** @type {number} */ (value) < 0 ||
+    Object.is(value, -0)
+  ) {
     throw corruptState(`${field} must be a non-negative safe integer.`);
+  }
+};
+
+/**
+ * @param {unknown} value
+ * @param {string} field
+ */
+const assertPositiveCounter = (value, field) => {
+  assertCounter(value, field);
+  if (value === 0) {
+    throw corruptState(`${field} must be greater than zero.`);
   }
 };
 
@@ -109,19 +124,42 @@ export function assertStoredBucket(value, expectedBucket) {
     if (typeof rawLease.state !== "string" || !LEASE_STATES.has(rawLease.state)) {
       throw corruptState("Stored lease has an invalid state.", { leaseId });
     }
-    assertCounter(rawLease.reservedTokens, `leases.${leaseId}.reservedTokens`);
+    assertPositiveCounter(
+      rawLease.reservedTokens,
+      `leases.${leaseId}.reservedTokens`
+    );
     assertTimestamp(rawLease.createdAt, `leases.${leaseId}.createdAt`);
     assertTimestamp(rawLease.expiresAt, `leases.${leaseId}.expiresAt`);
     if (
-      /** @type {number} */ (rawLease.expiresAt) <
+      /** @type {number} */ (rawLease.createdAt) <
+        /** @type {number} */ (value.createdAt) ||
+      /** @type {number} */ (rawLease.createdAt) >
+        /** @type {number} */ (value.updatedAt)
+    ) {
+      throw corruptState(
+        "Lease creation must fall within the bucket timeline.",
+        { leaseId }
+      );
+    }
+    if (
+      /** @type {number} */ (rawLease.expiresAt) <=
       /** @type {number} */ (rawLease.createdAt)
     ) {
-      throw corruptState("Lease expiration cannot precede creation.", { leaseId });
+      throw corruptState("Lease expiration must follow creation.", { leaseId });
     }
 
     if (rawLease.state === "reserved") {
       if (rawLease.actualTokens !== null || rawLease.settledAt !== null) {
         throw corruptState("A reserved lease cannot have settlement fields.", { leaseId });
+      }
+      if (
+        /** @type {number} */ (rawLease.expiresAt) <=
+        /** @type {number} */ (value.updatedAt)
+      ) {
+        throw corruptState(
+          "A reserved lease must expire after the bucket's last update.",
+          { leaseId }
+        );
       }
       computedReserved += /** @type {number} */ (rawLease.reservedTokens);
     } else {
@@ -132,15 +170,49 @@ export function assertStoredBucket(value, expectedBucket) {
       ) {
         throw corruptState("Lease settlement cannot precede creation.", { leaseId });
       }
+      if (
+        /** @type {number} */ (rawLease.settledAt) >
+        /** @type {number} */ (value.updatedAt)
+      ) {
+        throw corruptState(
+          "Lease settlement cannot follow the bucket's last update.",
+          { leaseId }
+        );
+      }
       if (rawLease.state === "committed") {
         assertCounter(rawLease.actualTokens, `leases.${leaseId}.actualTokens`);
         computedUsed += /** @type {number} */ (rawLease.actualTokens);
       } else if (rawLease.actualTokens !== null) {
         throw corruptState("A non-committed lease cannot contain actual usage.", { leaseId });
       }
+      if (
+        rawLease.state === "expired" &&
+        /** @type {number} */ (rawLease.settledAt) <
+          /** @type {number} */ (rawLease.expiresAt)
+      ) {
+        throw corruptState(
+          "An expired lease cannot settle before its expiration.",
+          { leaseId }
+        );
+      }
+      if (
+        rawLease.state !== "expired" &&
+        /** @type {number} */ (rawLease.settledAt) >=
+          /** @type {number} */ (rawLease.expiresAt)
+      ) {
+        throw corruptState(
+          "A committed or released lease must settle before expiration.",
+          { leaseId }
+        );
+      }
     }
 
-    const request = requests[/** @type {string} */ (rawLease.requestHash)];
+    const request = Object.hasOwn(
+      requests,
+      /** @type {string} */ (rawLease.requestHash)
+    )
+      ? requests[/** @type {string} */ (rawLease.requestHash)]
+      : undefined;
     if (
       !isRecord(request) ||
       request.leaseId !== leaseId ||
@@ -250,6 +322,10 @@ export const toBucketSnapshot = (bucket) => ({
   createdAt: bucket.createdAt,
   updatedAt: bucket.updatedAt,
   leases: Object.values(bucket.leases)
-    .sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id))
+    .sort(
+      (left, right) =>
+        left.createdAt - right.createdAt ||
+        (left.id < right.id ? -1 : 1)
+    )
     .map(toLeaseSnapshot),
 });

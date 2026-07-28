@@ -12,9 +12,15 @@
     ".": {
       "types": "./src/index.d.ts",
       "import": "./src/index.js"
+    },
+    "./postgres-schema": {
+      "types": "./postgres-schema.d.ts",
+      "import": "./postgres-schema.js"
     }
   },
   "files": [
+    "postgres-schema.d.ts",
+    "postgres-schema.js",
     "src",
     "schema",
     "README.md",
@@ -25,7 +31,7 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "lint": "node --check src/*.js test/*.js scripts/*.mjs",
+    "lint": "node --check postgres-schema.js src/*.js test/*.js scripts/*.mjs",
     "typecheck": "tsc --project tsconfig.json",
     "test": "node --test",
     "test:postgres": "node --test test/postgres-integration.test.js",

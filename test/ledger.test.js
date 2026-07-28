@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import {
@@ -119,6 +120,28 @@ test("request retries and settlement retries are idempotent", async () => {
     "commit_conflict",
     { actualTokens: 18 }
   );
+});
+
+test("concurrent request retries converge on one lease", async () => {
+  let issuedIds = 0;
+  const ledger = new TokenLeaseLedger({
+    clock: () => 5_000,
+    idFactory: () => `id-${++issuedIds}`,
+  });
+  await ledger.openBucket({ bucket: "retry-race", limit: 100 });
+
+  const input = {
+    bucket: "retry-race",
+    requestKey: "same-request",
+    fingerprint: "same-payload",
+    tokens: 40,
+  };
+  const results = await Promise.all(
+    Array.from({ length: 50 }, () => ledger.reserve(input))
+  );
+  assert.equal(issuedIds, 1);
+  assert.equal(new Set(results.map(({ lease }) => lease.id)).size, 1);
+  assert.equal(results.at(-1)?.bucket.reservedTokens, 40);
 });
 
 test("request keys are bound to every reservation input", async () => {
@@ -316,6 +339,42 @@ test("concurrent reservations cannot over-allocate a bucket", async () => {
   assert.equal(snapshot.leases.length, 1);
 });
 
+test("concurrent commit and release serialize to one terminal state", async () => {
+  const { ledger } = createLedgerHarness();
+  await ledger.openBucket({ bucket: "settlement-race", limit: 20 });
+  const reserved = await ledger.reserve({
+    bucket: "settlement-race",
+    requestKey: "request",
+    fingerprint: "payload",
+    tokens: 10,
+  });
+
+  const attempts = await Promise.allSettled([
+    ledger.commit({
+      bucket: "settlement-race",
+      leaseId: reserved.lease.id,
+      actualTokens: 7,
+    }),
+    ledger.release({
+      bucket: "settlement-race",
+      leaseId: reserved.lease.id,
+    }),
+  ]);
+  assert.equal(
+    attempts.filter(({ status }) => status === "fulfilled").length,
+    1
+  );
+  assert.equal(
+    attempts.filter(({ status }) => status === "rejected").length,
+    1
+  );
+
+  const snapshot = await ledger.inspect({ bucket: "settlement-race" });
+  assert.equal(snapshot.reservedTokens, 0);
+  assert.ok(snapshot.usedTokens === 0 || snapshot.usedTokens === 7);
+  assert.equal(snapshot.usedTokens + snapshot.reservedTokens <= snapshot.limit, true);
+});
+
 test("bucket opening and compare-and-set limit changes are explicit", async () => {
   const { ledger } = createLedgerHarness();
   const first = await ledger.openBucket({ bucket: "limits", limit: 50 });
@@ -412,6 +471,61 @@ test("a reused lease id cannot overwrite an existing record", async () => {
   assert.equal(snapshot.reservedTokens, 1);
 });
 
+test("lease and request indexes ignore inherited properties", async () => {
+  const requestHash = createHash("sha256")
+    .update(JSON.stringify(["prototype-safe", "request"]))
+    .digest("hex");
+  Object.defineProperty(Object.prototype, requestHash, {
+    configurable: true,
+    value: {
+      leaseId: "fabricated",
+      fingerprintHash: "0".repeat(64),
+    },
+  });
+
+  try {
+    const ledger = new TokenLeaseLedger({
+      clock: () => 1_000,
+      idFactory: () => "constructor",
+    });
+    await ledger.openBucket({ bucket: "prototype-safe", limit: 10 });
+    await expectErrorCode(
+      ledger.commit({
+        bucket: "prototype-safe",
+        leaseId: "constructor",
+        actualTokens: 1,
+      }),
+      "lease_not_found",
+      { leaseId: "constructor" }
+    );
+    await expectErrorCode(
+      ledger.release({
+        bucket: "prototype-safe",
+        leaseId: "constructor",
+      }),
+      "lease_not_found",
+      { leaseId: "constructor" }
+    );
+
+    const reserved = await ledger.reserve({
+      bucket: "prototype-safe",
+      requestKey: "request",
+      fingerprint: "payload",
+      tokens: 3,
+    });
+    assert.equal(reserved.lease.id, "constructor");
+    const committed = await ledger.commit({
+      bucket: "prototype-safe",
+      leaseId: "constructor",
+      actualTokens: 2,
+    });
+    assert.equal(committed.lease.state, "committed");
+    assert.equal(committed.bucket.usedTokens, 2);
+  } finally {
+    delete Object.prototype[requestHash];
+  }
+});
+
 test("missing buckets and leases return stable domain errors", async () => {
   const { ledger } = createLedgerHarness();
   for (const operation of [
@@ -445,6 +559,9 @@ test("missing buckets and leases return stable domain errors", async () => {
 
 test("constructor and operation inputs are bounded", async () => {
   for (const options of [
+    null,
+    [],
+    "options",
     { store: null },
     { store: {} },
     { clock: 1 },
@@ -514,6 +631,9 @@ test("constructor and operation inputs are bounded", async () => {
   for (const call of invalidCalls) {
     await expectErrorCode(call(), "invalid_input");
   }
+
+  const zero = await ledger.openBucket({ bucket: "zero", limit: -0 });
+  assert.equal(Object.is(zero.limit, -0), false);
 });
 
 test("clock readings and new identifiers are validated at the decision point", async () => {
@@ -572,6 +692,35 @@ test("persisted time remains monotonic if the local clock moves backward", async
   });
   assert.equal(reserved.lease.createdAt, 1_000);
   assert.equal(reserved.bucket.updatedAt, 1_000);
+});
+
+test("safe-integer capacity remains exact at the numeric boundary", async () => {
+  const ledger = new TokenLeaseLedger({
+    clock: () => -0,
+    idFactory: () => "maximum",
+  });
+  const opened = await ledger.openBucket({
+    bucket: "maximum",
+    limit: Number.MAX_SAFE_INTEGER,
+  });
+  assert.equal(Object.is(opened.createdAt, -0), false);
+
+  const reserved = await ledger.reserve({
+    bucket: "maximum",
+    requestKey: "maximum",
+    fingerprint: "maximum",
+    tokens: Number.MAX_SAFE_INTEGER,
+    ttlMs: 1,
+  });
+  assert.equal(reserved.bucket.availableTokens, 0);
+  const committed = await ledger.commit({
+    bucket: "maximum",
+    leaseId: reserved.lease.id,
+    actualTokens: Number.MAX_SAFE_INTEGER,
+  });
+  assert.equal(committed.bucket.usedTokens, Number.MAX_SAFE_INTEGER);
+  assert.equal(committed.bucket.reservedTokens, 0);
+  assert.equal(committed.bucket.availableTokens, 0);
 });
 
 test("a corrupt stored bucket is rejected before allocation", async () => {

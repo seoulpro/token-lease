@@ -86,6 +86,7 @@ test("top-level persisted state fields are validated", () => {
     (state) => { state.schemaVersion = 2; },
     (state) => { state.bucket = ""; },
     (state) => { state.limit = -1; },
+    (state) => { state.limit = -0; },
     (state) => { state.usedTokens = 1.5; },
     (state) => { state.reservedTokens = Number.MAX_SAFE_INTEGER + 1; },
     (state) => { state.revision = 0; },
@@ -116,6 +117,7 @@ test("lease identity, hashes, state, counters, and timestamps are validated", ()
     (state) => { state.leases.reserved.fingerprintHash = hash("G"); },
     (state) => { state.leases.reserved.state = "unknown"; },
     (state) => { state.leases.reserved.reservedTokens = -1; },
+    (state) => { state.leases.reserved.reservedTokens = 0; },
     (state) => { state.leases.reserved.createdAt = -1; },
     (state) => { state.leases.reserved.expiresAt = 19; },
     (state) => { state.leases.reserved.actualTokens = 1; },
@@ -127,6 +129,30 @@ test("lease identity, hashes, state, counters, and timestamps are validated", ()
     const state = validState();
     mutate(state);
     expectCorrupt(state, undefined, `lease mutation ${index}`);
+  }
+});
+
+test("persisted lease timelines must be reachable through ledger transitions", () => {
+  const mutations = [
+    (state) => { state.leases.committed.createdAt = 9; },
+    (state) => { state.leases.reserved.createdAt = 31; },
+    (state) => { state.leases.reserved.expiresAt = 20; },
+    (state) => { state.leases.reserved.expiresAt = 30; },
+    (state) => { state.leases.committed.settledAt = 20; },
+    (state) => { state.leases.released.settledAt = 41; },
+    (state) => {
+      state.leases.released.state = "expired";
+      state.leases.released.settledAt = 22;
+    },
+    (state) => {
+      state.leases.committed.settledAt = 31;
+      state.leases.committed.expiresAt = 40;
+    },
+  ];
+  for (const [index, mutate] of mutations.entries()) {
+    const state = validState();
+    mutate(state);
+    expectCorrupt(state, undefined, `timeline mutation ${index}`);
   }
 });
 
@@ -150,6 +176,23 @@ test("request indexes and aggregate counters are validated", () => {
     mutate(state);
     expectCorrupt(state, undefined, `request mutation ${index}`);
   }
+});
+
+test("request validation ignores inherited index entries", () => {
+  const state = validState();
+  const inheritedHash = hash("c");
+  delete state.requests[inheritedHash];
+  state.requests.extra = {
+    leaseId: "reserved",
+    fingerprintHash: hash("d"),
+  };
+  Object.setPrototypeOf(state.requests, {
+    [inheritedHash]: {
+      leaseId: "reserved",
+      fingerprintHash: hash("d"),
+    },
+  });
+  expectCorrupt(state);
 });
 
 test("expiration, snapshots, and clones preserve deterministic state", () => {

@@ -13,5 +13,11 @@
     "target": "ES2024",
     "types": ["node"]
   },
-  "include": ["src/**/*.js", "src/**/*.d.ts", "test-types/**/*.ts"]
+  "include": [
+    "postgres-schema.js",
+    "postgres-schema.d.ts",
+    "src/**/*.js",
+    "src/**/*.d.ts",
+    "test-types/**/*.ts"
+  ]
 }

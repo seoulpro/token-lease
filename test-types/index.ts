@@ -9,6 +9,10 @@ import {
   type StoredBucket,
   type TokenLeaseStore,
 } from "token-lease";
+import { postgresSchemaUrl } from "token-lease/postgres-schema";
+
+const schemaUrl: string = postgresSchemaUrl;
+void schemaUrl;
 
 const memory: TokenLeaseStore = new InMemoryTokenLeaseStore();
 const ledger = new TokenLeaseLedger({
@@ -46,6 +50,18 @@ declare const pool: PostgresPoolLike;
 const postgres: TokenLeaseStore = new PostgresTokenLeaseStore(pool);
 void postgres;
 
+const zeroArgumentReleasePool: PostgresPoolLike = {
+  async connect() {
+    return {
+      async query() {
+        return { rows: [] };
+      },
+      release() {},
+    };
+  },
+};
+void new PostgresTokenLeaseStore(zeroArgumentReleasePool);
+
 declare const unknownState: unknown;
 assertStoredBucket(unknownState);
 const stored: StoredBucket = unknownState;
@@ -62,3 +78,20 @@ void ledger.reserve({ bucket: "daily", requestKey: "x", fingerprint: "y", tokens
 
 // @ts-expect-error bucket is required
 void ledger.inspect({});
+
+declare const maybeState: StoredBucket | null;
+const changed = maybeState !== null;
+void memory.mutate("daily", () => ({
+  state: maybeState,
+  changed,
+  result: null,
+}));
+const awaitedMutationResult: Promise<number> = memory.mutate(
+  "daily",
+  () => ({
+    state: null,
+    changed: false,
+    result: Promise.resolve(1),
+  })
+);
+void awaitedMutationResult;

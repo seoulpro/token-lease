@@ -43,6 +43,16 @@ export class TokenLeaseLedger {
    * @param {import("./index.js").TokenLeaseLedgerOptions} [options]
    */
   constructor(options = {}) {
+    if (
+      options === null ||
+      typeof options !== "object" ||
+      Array.isArray(options)
+    ) {
+      throw new TokenLeaseError(
+        "invalid_input",
+        "options must be an object."
+      );
+    }
     const store =
       options.store === undefined ? new InMemoryTokenLeaseStore() : options.store;
     if (
@@ -227,12 +237,12 @@ export class TokenLeaseLedger {
       const next = cloneStoredBucket(current);
       const expired = expireReservedLeases(next, now);
       let changed = expired.length > 0;
-      const existingRequest = next.requests[requestHash];
+      const existingRequest = ownValue(next.requests, requestHash);
 
       if (existingRequest !== undefined) {
         const existingLease =
           /** @type {import("./index.js").StoredLease} */ (
-            next.leases[existingRequest.leaseId]
+            ownValue(next.leases, existingRequest.leaseId)
           );
         if (existingRequest.fingerprintHash !== fingerprintHash) {
           return finish(
@@ -278,7 +288,7 @@ export class TokenLeaseLedger {
         );
       }
       const leaseId = leaseIdentifier(this.#idFactory());
-      if (next.leases[leaseId] !== undefined) {
+      if (Object.hasOwn(next.leases, leaseId)) {
         return finish(
           next,
           changed,
@@ -299,11 +309,11 @@ export class TokenLeaseLedger {
         expiresAt: now + ttlMs,
         settledAt: null,
       };
-      next.leases[lease.id] = lease;
-      next.requests[requestHash] = {
+      setOwnValue(next.leases, lease.id, lease);
+      setOwnValue(next.requests, requestHash, {
         leaseId: lease.id,
         fingerprintHash,
-      };
+      });
       next.reservedTokens += tokens;
       changed = true;
 
@@ -337,7 +347,7 @@ export class TokenLeaseLedger {
       const next = cloneStoredBucket(current);
       const expired = expireReservedLeases(next, now);
       let changed = expired.length > 0;
-      const lease = next.leases[leaseId];
+      const lease = ownValue(next.leases, leaseId);
 
       if (lease === undefined) {
         return finish(
@@ -444,7 +454,7 @@ export class TokenLeaseLedger {
       const next = cloneStoredBucket(current);
       const expired = expireReservedLeases(next, now);
       let changed = expired.length > 0;
-      const lease = next.leases[leaseId];
+      const lease = ownValue(next.leases, leaseId);
 
       if (lease === undefined) {
         return finish(
@@ -583,7 +593,7 @@ export class TokenLeaseLedger {
         "clock must return a non-negative safe integer timestamp."
       );
     }
-    return now;
+    return now === 0 ? 0 : now;
   }
 }
 
@@ -653,7 +663,38 @@ const counter = (value, field) => {
       { field }
     );
   }
-  return /** @type {number} */ (value);
+  const parsed = /** @type {number} */ (value);
+  return parsed === 0 ? 0 : parsed;
+};
+
+/**
+ * Read a dictionary entry without consulting Object.prototype or a custom
+ * prototype on persisted input.
+ *
+ * @template T
+ * @param {Record<string, T>} record
+ * @param {string} key
+ * @returns {T | undefined}
+ */
+const ownValue = (record, key) =>
+  Object.hasOwn(record, key) ? record[key] : undefined;
+
+/**
+ * Create an own dictionary entry even if a polluted prototype contains a
+ * non-writable property with the same key.
+ *
+ * @template T
+ * @param {Record<string, T>} record
+ * @param {string} key
+ * @param {T} value
+ */
+const setOwnValue = (record, key, value) => {
+  Object.defineProperty(record, key, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
 };
 
 /**

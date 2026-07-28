@@ -19,7 +19,7 @@ const state = () => ({
   requests: {},
 });
 
-test("stored states and mutation results are returned as copies", async () => {
+test("stored states and reads are isolated from caller mutation", async () => {
   const store = new InMemoryTokenLeaseStore();
   const source = state();
   const result = await store.mutate("bucket", () => ({
@@ -34,6 +34,67 @@ test("stored states and mutation results are returned as copies", async () => {
   assert.equal(firstRead?.limit, 10);
   firstRead.limit = 500;
   assert.equal((await store.read("bucket"))?.limit, 10);
+});
+
+test("mutation results are returned without constraining their runtime type", async () => {
+  const store = new InMemoryTokenLeaseStore();
+  const result = () => "result";
+  assert.equal(
+    await store.mutate("bucket", () => ({
+      state: state(),
+      changed: true,
+      result,
+    })),
+    result
+  );
+  assert.equal((await store.read("bucket"))?.bucket, "bucket");
+});
+
+test("rejected mutation results cannot persist state", async () => {
+  const store = new InMemoryTokenLeaseStore();
+  await assert.rejects(
+    store.mutate("bucket", () => ({
+      state: state(),
+      changed: true,
+      result: Promise.reject(new Error("result failed")),
+    })),
+    /result failed/u
+  );
+  assert.equal(await store.read("bucket"), null);
+});
+
+test("changed mutations must advance the revision exactly once", async () => {
+  const store = new InMemoryTokenLeaseStore();
+  await assert.rejects(
+    store.mutate("bucket", () => ({
+      state: { ...state(), revision: 2 },
+      changed: true,
+      result: "invalid creation",
+    })),
+    (error) =>
+      error instanceof TokenLeaseError &&
+      error.code === "store_contract_violation"
+  );
+  assert.equal(await store.read("bucket"), null);
+
+  await store.mutate("bucket", () => ({
+    state: state(),
+    changed: true,
+    result: "created",
+  }));
+  for (const revision of [1, 3]) {
+    await assert.rejects(
+      store.mutate("bucket", (current) => ({
+        state: { ...current, revision },
+        changed: true,
+        result: "invalid update",
+      })),
+      (error) =>
+        error instanceof TokenLeaseError &&
+        error.code === "store_contract_violation"
+    );
+  }
+  assert.equal((await store.read("bucket"))?.revision, 1);
 });
 
 test("operations for one bucket are serialized after failures", async () => {
@@ -75,7 +136,11 @@ test("unrelated buckets can mutate independently", async () => {
   });
   const left = store.mutate("left", async () => {
     await blocked;
-    return { state: state(), changed: true, result: "left" };
+    return {
+      state: { ...state(), bucket: "left" },
+      changed: true,
+      result: "left",
+    };
   });
   const right = store.mutate("right", () => ({
     state: { ...state(), bucket: "right" },
@@ -87,6 +152,30 @@ test("unrelated buckets can mutate independently", async () => {
   assert.equal(await left, "left");
 });
 
+test("reads wait for an in-flight mutation of the same bucket", async () => {
+  const store = new InMemoryTokenLeaseStore();
+  const started = Promise.withResolvers();
+  const continueMutation = Promise.withResolvers();
+  const mutation = store.mutate("bucket", async () => {
+    started.resolve();
+    await continueMutation.promise;
+    return { state: state(), changed: true, result: "written" };
+  });
+  await started.promise;
+
+  let readFinished = false;
+  const read = store.read("bucket").then((value) => {
+    readFinished = true;
+    return value;
+  });
+  await Promise.resolve();
+  assert.equal(readFinished, false);
+
+  continueMutation.resolve();
+  assert.equal(await mutation, "written");
+  assert.equal((await read)?.bucket, "bucket");
+});
+
 test("store mutation callbacks must follow the storage contract", async () => {
   const store = new InMemoryTokenLeaseStore();
   for (const mutation of [
@@ -94,6 +183,8 @@ test("store mutation callbacks must follow the storage contract", async () => {
     {},
     { changed: "yes", state: null, result: null },
     { changed: true, state: null, result: null },
+    { changed: false, state: undefined, result: null },
+    { changed: false, state: [], result: null },
   ]) {
     await assert.rejects(
       store.mutate("bucket", () => mutation),
@@ -115,4 +206,21 @@ test("unchanged mutations do not create state", async () => {
     "unchanged"
   );
   assert.equal(await store.read("bucket"), null);
+});
+
+test("invalid or uncloneable state is rejected before persistence", async () => {
+  for (const invalid of [
+    { ...state(), reservedTokens: 1 },
+    { ...state(), extra: () => "not cloneable" },
+  ]) {
+    const store = new InMemoryTokenLeaseStore();
+    await assert.rejects(
+      store.mutate("bucket", () => ({
+        state: invalid,
+        changed: true,
+        result: "unreachable",
+      }))
+    );
+    assert.equal(await store.read("bucket"), null);
+  }
 });

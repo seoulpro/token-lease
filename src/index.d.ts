@@ -74,7 +74,7 @@ export interface TokenLeaseStore {
     operation: (
       current: StoredBucket | null
     ) => StoreMutation<T> | Promise<StoreMutation<T>>
-  ): Promise<T>;
+  ): Promise<Awaited<T>>;
   read(bucket: string): Promise<StoredBucket | null>;
 }
 
@@ -84,7 +84,15 @@ export interface PostgresQueryResult {
 
 export interface PostgresClientLike {
   query(sql: string, values?: readonly unknown[]): Promise<PostgresQueryResult>;
-  release(): void;
+  release(error?: Error | boolean): void;
+  on?(
+    event: "error",
+    listener: (error: Error) => void
+  ): unknown;
+  removeListener?(
+    event: "error",
+    listener: (error: Error) => void
+  ): unknown;
 }
 
 export interface PostgresPoolLike {
@@ -156,7 +164,7 @@ export class InMemoryTokenLeaseStore implements TokenLeaseStore {
     operation: (
       current: StoredBucket | null
     ) => StoreMutation<T> | Promise<StoreMutation<T>>
-  ): Promise<T>;
+  ): Promise<Awaited<T>>;
   read(bucket: string): Promise<StoredBucket | null>;
 }
 
@@ -167,7 +175,7 @@ export class PostgresTokenLeaseStore implements TokenLeaseStore {
     operation: (
       current: StoredBucket | null
     ) => StoreMutation<T> | Promise<StoreMutation<T>>
-  ): Promise<T>;
+  ): Promise<Awaited<T>>;
   read(bucket: string): Promise<StoredBucket | null>;
 }
 

@@ -100,8 +100,31 @@ CREATE TABLE token_lease_buckets (
   revision bigint NOT NULL DEFAULT 1,
   state jsonb NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CHECK (jsonb_typeof(state) = 'object')
+  CONSTRAINT token_lease_revision_range
+    CHECK (revision BETWEEN 1 AND 9007199254740991),
+  CONSTRAINT token_lease_state_object
+    CHECK (jsonb_typeof(state) = 'object'),
+  CONSTRAINT token_lease_state_bucket
+    CHECK (
+      state ? 'bucket'
+      AND jsonb_typeof(state -> 'bucket') = 'string'
+      AND state ->> 'bucket' = bucket_key
+    ),
+  CONSTRAINT token_lease_state_revision
+    CHECK (
+      state ? 'revision'
+      AND jsonb_typeof(state -> 'revision') = 'number'
+      AND state ->> 'revision' ~ '^(0|[1-9][0-9]*)$'
+      AND (state ->> 'revision')::numeric = revision
+    )
 );
+```
+
+Migration tooling can locate the packaged asset without assuming a
+`node_modules` layout:
+
+```js
+import { postgresSchemaUrl } from "token-lease/postgres-schema";
 ```
 
 Then wire the store into the ledger:
@@ -111,6 +134,9 @@ import { Pool } from "pg";
 import { TokenLeaseLedger, PostgresTokenLeaseStore } from "token-lease";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+pool.on("error", (error) => {
+  console.error("Unexpected PostgreSQL pool error", error);
+});
 
 const ledger = new TokenLeaseLedger({
   store: new PostgresTokenLeaseStore(pool),
@@ -122,7 +148,15 @@ await ledger.openBucket({ bucket: "tenant-42", limit: 100_000 });
 
 The store only needs an object that exposes `connect()`, returning a client with
 `query(sql, values)` and `release()`. A `pg.Pool` satisfies this, but so does any
-compatible wrapper.
+compatible wrapper. The wrapper must keep `BEGIN` through `COMMIT` or `ROLLBACK`
+on one writable PostgreSQL session and must surface checked-out connection
+failures through query rejections or EventEmitter-compatible `error` events.
+It must also return the selected `state` and `revision` text without lossy
+numeric coercion. `release(error?)` should discard a client when an error is
+supplied. Applications using `pg.Pool` must also handle the pool's `error` event
+for idle clients, as in the example above. All numeric values in serialized
+PostgreSQL state, including application-added fields, must be non-negative safe
+integers.
 
 ## Idempotency and the fingerprint
 
@@ -181,7 +215,7 @@ validated; invalid arguments reject with `TokenLeaseError`.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `store` | `new InMemoryTokenLeaseStore()` | Backing store implementing `mutate()` and `read()`. |
-| `clock` | `Date.now` | Returns the current time as a non-negative integer of milliseconds. |
+| `clock` | `Date.now` | Returns the current time as a non-negative safe integer of milliseconds. |
 | `idFactory` | `crypto.randomUUID` | Produces lease ids. |
 | `defaultTtlMs` | `60_000` | TTL used when `reserve` omits `ttlMs`. |
 | `maxTtlMs` | `3_600_000` | Upper bound on any lease TTL. |
@@ -213,7 +247,30 @@ validated; invalid arguments reject with `TokenLeaseError`.
 
 Also exported: `InMemoryTokenLeaseStore`, `PostgresTokenLeaseStore`,
 `TokenLeaseError`, `STATE_SCHEMA_VERSION`, and `assertStoredBucket` (validates a
-stored bucket object against the current schema).
+stored bucket object against the current schema). The
+`token-lease/postgres-schema` entry point exports `postgresSchemaUrl`:
+
+```js
+import { readFile } from "node:fs/promises";
+import { postgresSchemaUrl } from "token-lease/postgres-schema";
+
+const schemaSql = await readFile(new URL(postgresSchemaUrl), "utf8");
+```
+
+### Custom store contract
+
+A custom `TokenLeaseStore` is part of the ledger's correctness boundary.
+`mutate(bucket, callback)` must serialize all mutations for that bucket across
+every process that shares the store, invoke the callback once with the latest
+isolated state, and make a `changed: true` state durable before resolving.
+A changed state starts at revision 1 and advances the current revision by
+exactly one; the built-in stores reject any other transition.
+Callback, validation, serialization, or write failures must leave the previous
+state observable when the store knows that commit has not occurred, and
+`read()` must never expose a partial mutation. An indeterminate transport failure
+may require an idempotent retry, as described below. The built-in stores isolate
+persisted state from caller mutation; mutation results are awaited before
+persistence and otherwise returned without imposing a serialization format.
 
 ### Result shapes
 
@@ -276,7 +333,8 @@ try {
 Codes you may want to handle include `bucket_not_found`, `budget_exceeded`,
 `idempotency_conflict`, `commit_conflict`, `commit_exceeds_budget`,
 `lease_not_found`, `lease_expired`, `lease_released`, `lease_committed`, and
-`invalid_input`.
+`invalid_input`. Configuration, storage, or integrity failures can also use
+`invalid_clock`, `state_corrupt`, and `store_contract_violation`.
 
 ## Operational notes and non-goals
 
@@ -289,7 +347,18 @@ Codes you may want to handle include `bucket_not_found`, `budget_exceeded`,
 - **Clock behavior.** Time comes from the injected `clock` (default `Date.now`),
   measured in integer milliseconds. Per bucket, time never moves backwards: each
   operation uses the later of the clock reading and the bucket's own last-updated
-  time. TTLs are compared against this clock; there is no monotonic timer.
+  time. TTLs are compared against this clock; there is no monotonic timer. Keep
+  clocks synchronized across servers: a clock that jumps ahead ratchets the
+  bucket forward and can expire reservations early.
+- **Shared configuration must match.** Ledgers sharing PostgreSQL buckets should
+  use the same `defaultTtlMs`, `maxTtlMs`, and `maxLeasesPerBucket`. In
+  particular, an omitted `ttlMs` is resolved before it enters the idempotency
+  fingerprint, so different defaults can turn a retry into
+  `idempotency_conflict`.
+- **A lost commit acknowledgement is ambiguous.** A connection can fail after
+  PostgreSQL commits but before the caller receives the result. Retrying
+  `reserve`, `commit`, or `release` with the same inputs is safe. After an
+  uncertain `setLimit`, call `inspect()` and retry with the observed limit.
 - **You own the PostgreSQL schema.** The library reads and writes the
   `token_lease_buckets` table but does not create, migrate, or clean it up.
   Apply `schema/postgres.sql` and manage its lifecycle yourself.
@@ -306,7 +375,8 @@ Codes you may want to handle include `bucket_not_found`, `budget_exceeded`,
 ## Security and privacy
 
 - The `fingerprint` and `requestKey` values you pass are hashed with SHA-256
-  before storage; their plaintext is not persisted. Even so, avoid putting raw
+  before storage; their plaintext is not persisted. Hashing is data minimization,
+  not encryption, so low-entropy values may still be guessable. Avoid putting raw
   secrets in them, and treat the stored bucket state (including in PostgreSQL)
   according to your own data-handling requirements.
 - Input identifiers are validated for type, length, and control characters, and

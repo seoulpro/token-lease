@@ -28,6 +28,8 @@ try {
     "README.md",
     "SECURITY.md",
     "package.json",
+    "postgres-schema.d.ts",
+    "postgres-schema.js",
     "schema/postgres.sql",
     "src/errors.js",
     "src/index.d.ts",
@@ -58,7 +60,13 @@ try {
   ]);
 
   const smokeProgram = `
+    import { readFile } from "node:fs/promises";
     import { TokenLeaseLedger } from "token-lease";
+    import { postgresSchemaUrl } from "token-lease/postgres-schema";
+    const schema = await readFile(new URL(postgresSchemaUrl), "utf8");
+    if (!schema.includes("CREATE TABLE token_lease_buckets")) {
+      throw new Error("packed package schema export is unreadable");
+    }
     const ledger = new TokenLeaseLedger({
       clock: () => 1_000,
       idFactory: () => "smoke-lease"

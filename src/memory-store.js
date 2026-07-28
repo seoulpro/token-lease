@@ -1,5 +1,8 @@
-import { TokenLeaseError } from "./errors.js";
-import { assertStoreMutation } from "./store-contract.js";
+import { assertStoredBucket } from "./state.js";
+import {
+  assertRevisionTransition,
+  assertStoreMutation,
+} from "./store-contract.js";
 
 /**
  * Atomic, process-local storage. Operations for one bucket are serialized while
@@ -17,7 +20,7 @@ export class InMemoryTokenLeaseStore {
    * @param {string} bucket
    * @param {(current: import("./index.js").StoredBucket | null) =>
    *   Promise<import("./index.js").StoreMutation<T>> | import("./index.js").StoreMutation<T>} operation
-   * @returns {Promise<T>}
+   * @returns {Promise<Awaited<T>>}
    */
   async mutate(bucket, operation) {
     const previous = this.#tails.get(bucket) ?? Promise.resolve();
@@ -33,16 +36,14 @@ export class InMemoryTokenLeaseStore {
         : null;
       const mutation = await operation(current);
       assertStoreMutation(mutation);
+      const result = await mutation.result;
       if (mutation.changed) {
-        if (mutation.state === null) {
-          throw new TokenLeaseError(
-            "store_contract_violation",
-            "A changed mutation must provide a bucket state."
-          );
-        }
-        this.#states.set(bucket, structuredClone(mutation.state));
+        const next = structuredClone(mutation.state);
+        assertStoredBucket(next, bucket);
+        assertRevisionTransition(current, next);
+        this.#states.set(bucket, next);
       }
-      return structuredClone(mutation.result);
+      return result;
     } finally {
       releaseTurn(undefined);
       if (this.#tails.get(bucket) === tail) {
