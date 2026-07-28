@@ -35,7 +35,7 @@
     "typecheck": "tsc --project tsconfig.json",
     "test": "node --test",
     "test:postgres": "node --test test/postgres-integration.test.js",
-    "test:coverage": "node --experimental-test-coverage --test --test-coverage-lines=100 --test-coverage-branches=98 --test-coverage-functions=100",
+    "test:coverage": "node --experimental-test-coverage --test --test-coverage-include=\"src/**/*.js\" --test-coverage-lines=100 --test-coverage-branches=98 --test-coverage-functions=100",
     "package:lint": "publint",
     "package:types": "attw --pack . --ignore-rules=cjs-resolves-to-esm",
     "package:smoke": "node scripts/verify-package.mjs",
