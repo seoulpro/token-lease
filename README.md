@@ -26,14 +26,9 @@ reserve  ──►  commit   (settle with actual usage)
 
 ## Install
 
-Until the first registry release, install the package directly from GitHub:
-
 ```sh
-npm install github:seoulpro/token-lease
+npm install token-lease
 ```
-
-After an npm release is announced, `npm install token-lease` will install the
-corresponding registry package.
 
 The package has no runtime dependencies. The PostgreSQL store works against any
 connection pool you already use; `pg` is not required by this package.
