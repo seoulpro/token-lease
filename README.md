@@ -381,6 +381,15 @@ Codes you may want to handle include `bucket_not_found`, `budget_exceeded`,
   production-readiness or fitness guarantees. Review the code and test it against
   your own requirements before relying on it.
 
+## Related projects
+
+- [tallyburn](https://github.com/seoulpro/tallyburn) — observed token usage, against the
+  budgets token-lease reserves in advance.
+- [event-watermark-store](https://github.com/seoulpro/event-watermark-store) —
+  terminal-state precedence applied to event time rather than to budget reservations.
+- [process-leash](https://github.com/seoulpro/process-leash) — enforcing limits on
+  processes rather than on token budgets.
+
 ## License
 
 MIT
