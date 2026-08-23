@@ -216,6 +216,21 @@ validated; invalid arguments reject with `TokenLeaseError`.
 | `maxTtlMs` | `3_600_000` | Upper bound on any lease TTL. |
 | `maxLeasesPerBucket` | `10_000` | Maximum number of retained lease records per bucket. |
 
+### Scaling boundary
+
+Both built-in stores retain a bucket's complete lease history. The in-memory
+store keeps it as one object and the PostgreSQL store keeps it as one JSONB
+row; mutation validation and persistence therefore grow with the number of
+retained leases. Mutation results also include the complete, sorted `leases`
+snapshot. `maxLeasesPerBucket` is a safety ceiling, not a throughput target.
+
+For latency-sensitive production use, partition independent workloads into
+bounded buckets and benchmark the expected history size. Run `npm run
+benchmark` in a repository checkout; `LEASE_COUNTS` and `BENCHMARK_RUNS`
+control its worker-isolated matrix. A high-cardinality design needs a future
+normalized store and paginated inspection contract rather than a transparent
+micro-optimization of the current schema.
+
 ### Methods
 
 - `openBucket({ bucket, limit })` → `BucketSnapshot`. Creates the bucket, or, if

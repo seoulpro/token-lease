@@ -31,7 +31,8 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "lint": "node --check postgres-schema.js src/*.js test/*.js scripts/*.mjs",
+    "benchmark": "node benchmark/ledger-scaling.mjs",
+    "lint": "node --check postgres-schema.js src/*.js test/*.js scripts/*.mjs benchmark/*.mjs",
     "typecheck": "tsc --project tsconfig.json",
     "test": "node --test",
     "test:postgres": "node --test test/postgres-integration.test.js",

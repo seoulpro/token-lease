@@ -11,11 +11,16 @@ Use Node.js 22 or newer:
 ```sh
 npm ci
 npm run check
+npm run benchmark
 ```
 
 `npm run check` validates JavaScript syntax and public types, runs the test
 suite with coverage thresholds, checks the package metadata, and installs the
 packed tarball into a temporary consumer project.
+
+The scaling benchmark records end-to-end reserve/commit cost as retained
+history grows. Storage-format or result-shape proposals should include before
+and after benchmark output.
 
 To exercise the real PostgreSQL adapter, point the integration test at a
 disposable database:
