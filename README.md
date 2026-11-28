@@ -172,6 +172,13 @@ key accidentally standing in for a different request. The fingerprint is hashed
 
 ## Expiration, over-reservation, and over-usage
 
+**Pending settlement.** Call `markUnresolved({ bucket, leaseId })` on a live
+reservation when submitted work may incur a charge and the final amount is
+unknown. It holds the estimate even after the original deadline. Repeating
+the call leaves the revision unchanged. When the provider confirms usage,
+call `commit` with the actual amount, or `release` after confirmation of no
+charge. Upgrade every process sharing the bucket before using this state.
+
 **Expiration.** Every lease carries an `expiresAt` timestamp set to its creation
 time plus `ttlMs`. A reserved lease expires once the clock reaches `expiresAt`,
 at which point its reserved tokens are returned to the bucket and its state
@@ -290,11 +297,12 @@ persistence and otherwise returned without imposing a serialization format.
 {
   lease: {
     id,                 // string
-    state,              // "reserved" | "committed" | "released" | "expired"
+    state,              // "reserved" | "unresolved" | "committed" | "released" | "expired"
     reservedTokens,     // number
     actualTokens,       // number | null (set once committed)
     createdAt,          // number (ms)
     expiresAt,          // number (ms)
+    unresolvedAt,       // optional, when marked pending settlement
     settledAt,          // number | null (set once committed/released/expired)
   },
   bucket: {

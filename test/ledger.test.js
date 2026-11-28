@@ -758,3 +758,36 @@ test("independent in-memory stores do not share bucket state", async () => {
     bucket: "same",
   });
 });
+
+test("submitted leases hold capacity across expiry until explicitly reconciled", async () => {
+  const { ledger, setNow } = createLedgerHarness();
+  const bucket = "submitted";
+  const ref = { bucket, leaseId: "lease-1" };
+  await expectErrorCode(ledger.markUnresolved(ref), "bucket_not_found");
+  await ledger.openBucket({ bucket, limit: 10 });
+  await expectErrorCode(ledger.markUnresolved(ref), "lease_not_found");
+  const request = { bucket, tokens: 10, ttlMs: 5, requestKey: "one", fingerprint: "work" };
+  await ledger.reserve(request);
+  const held = await ledger.markUnresolved(ref);
+  assert.equal(held.lease.state, "unresolved");
+  assert.equal(held.lease.unresolvedAt, 1000);
+  setNow(1010);
+  assert.deepEqual(await ledger.markUnresolved(ref), held);
+  assert.deepEqual(await ledger.reserve(request), held);
+  assert.deepEqual((await ledger.reapExpired({ bucket })).expiredLeaseIds, []);
+  await expectErrorCode(ledger.reserve({ ...request, requestKey: "two" }), "budget_exceeded");
+  await expectErrorCode(ledger.commit({ ...ref, actualTokens: 11 }), "commit_exceeds_budget");
+  const settled = await ledger.commit({ ...ref, actualTokens: 3 });
+  assert.equal(settled.bucket.availableTokens, 7);
+  assert.equal(settled.lease.settledAt, 1010);
+  await expectErrorCode(ledger.markUnresolved(ref), "lease_committed");
+  const second = await ledger.reserve({ ...request, tokens: 5, requestKey: "two" });
+  const another = { bucket, leaseId: second.lease.id };
+  await ledger.markUnresolved(another);
+  setNow(1020);
+  assert.equal((await ledger.release(another)).bucket.availableTokens, 7);
+  await expectErrorCode(ledger.markUnresolved(another), "lease_released");
+  const third = await ledger.reserve({ ...request, tokens: 4, requestKey: "three" });
+  setNow(1025);
+  await expectErrorCode(ledger.markUnresolved({ bucket, leaseId: third.lease.id }), "lease_expired");
+});

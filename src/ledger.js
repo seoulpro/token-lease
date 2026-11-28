@@ -434,6 +434,38 @@ export class TokenLeaseLedger {
   }
 
   /**
+   * Keep submitted usage reserved until its charge can be reconciled.
+   * @param {import("./index.js").ReleaseInput} input
+   * @returns {Promise<import("./index.js").LeaseResult>}
+   */
+  async markUnresolved(input) {
+    const bucket = bucketKey(input?.bucket);
+    const leaseId = leaseIdentifier(input?.leaseId);
+    return this.#run(bucket, (current, now) => {
+      if (current === null) {
+        return unchangedFailure("bucket_not_found", "Bucket does not exist.", { bucket });
+      }
+      const next = cloneStoredBucket(current);
+      const expired = expireReservedLeases(next, now);
+      const lease = ownValue(next.leases, leaseId);
+      if (!lease) {
+        return finish(next, expired.length > 0, now, () =>
+          failure("lease_not_found", "Lease does not exist.", { leaseId }));
+      }
+      if (lease.state !== "reserved" && lease.state !== "unresolved") {
+        return finish(next, expired.length > 0, now, () =>
+          failure(`lease_${lease.state}`, "Settled leases cannot be marked unresolved.", { leaseId }));
+      }
+      const changed = lease.state === "reserved";
+      if (changed) {
+        lease.state = "unresolved";
+        lease.unresolvedAt = now;
+      }
+      return finish(next, changed || expired.length > 0, now, () => success(resultWithLease(next, lease)));
+    });
+  }
+
+  /**
    * Release a reservation. Releasing an already released or expired lease is
    * idempotent; committed usage cannot be released.
    *

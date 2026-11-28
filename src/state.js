@@ -4,7 +4,7 @@ export const STATE_SCHEMA_VERSION = 1;
 
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 const LEASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const LEASE_STATES = new Set(["reserved", "committed", "released", "expired"]);
+const LEASE_STATES = new Set(["reserved", "unresolved", "committed", "released", "expired"]);
 
 /**
  * @param {unknown} value
@@ -148,11 +148,24 @@ export function assertStoredBucket(value, expectedBucket) {
       throw corruptState("Lease expiration must follow creation.", { leaseId });
     }
 
-    if (rawLease.state === "reserved") {
+    const unresolvedAt = rawLease.unresolvedAt;
+    if (unresolvedAt !== undefined || rawLease.state === "unresolved") {
+      assertTimestamp(unresolvedAt, `leases.${leaseId}.unresolvedAt`);
+      const marked = /** @type {number} */ (unresolvedAt);
+      if (rawLease.state === "reserved" || rawLease.state === "expired" ||
+          marked < /** @type {number} */ (rawLease.createdAt) ||
+          marked >= /** @type {number} */ (rawLease.expiresAt) ||
+          marked > /** @type {number} */ (value.updatedAt)) {
+        throw corruptState("Invalid unresolved lease timeline.", { leaseId });
+      }
+    }
+
+    if (rawLease.state === "reserved" || rawLease.state === "unresolved") {
       if (rawLease.actualTokens !== null || rawLease.settledAt !== null) {
-        throw corruptState("A reserved lease cannot have settlement fields.", { leaseId });
+        throw corruptState("An outstanding lease cannot have settlement fields.", { leaseId });
       }
       if (
+        rawLease.state === "reserved" &&
         /** @type {number} */ (rawLease.expiresAt) <=
         /** @type {number} */ (value.updatedAt)
       ) {
@@ -166,9 +179,9 @@ export function assertStoredBucket(value, expectedBucket) {
       assertTimestamp(rawLease.settledAt, `leases.${leaseId}.settledAt`);
       if (
         /** @type {number} */ (rawLease.settledAt) <
-        /** @type {number} */ (rawLease.createdAt)
+        /** @type {number} */ (unresolvedAt ?? rawLease.createdAt)
       ) {
-        throw corruptState("Lease settlement cannot precede creation.", { leaseId });
+        throw corruptState("Lease settlement cannot precede its last transition.", { leaseId });
       }
       if (
         /** @type {number} */ (rawLease.settledAt) >
@@ -196,7 +209,7 @@ export function assertStoredBucket(value, expectedBucket) {
         );
       }
       if (
-        rawLease.state !== "expired" &&
+        rawLease.state !== "expired" && unresolvedAt === undefined &&
         /** @type {number} */ (rawLease.settledAt) >=
           /** @type {number} */ (rawLease.expiresAt)
       ) {
@@ -305,6 +318,7 @@ export const toLeaseSnapshot = (lease) => ({
   actualTokens: lease.actualTokens,
   createdAt: lease.createdAt,
   expiresAt: lease.expiresAt,
+  ...(lease.unresolvedAt === undefined ? {} : { unresolvedAt: lease.unresolvedAt }),
   settledAt: lease.settledAt,
 });
 
