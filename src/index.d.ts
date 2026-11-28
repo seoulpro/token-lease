@@ -1,4 +1,4 @@
-export type LeaseState = "reserved" | "committed" | "released" | "expired";
+export type LeaseState = "reserved" | "unresolved" | "committed" | "released" | "expired";
 
 export interface LeaseSnapshot {
   id: string;
@@ -7,6 +7,7 @@ export interface LeaseSnapshot {
   actualTokens: number | null;
   createdAt: number;
   expiresAt: number;
+  unresolvedAt?: number;
   settledAt: number | null;
 }
 
@@ -41,6 +42,7 @@ export interface StoredLease {
   actualTokens: number | null;
   createdAt: number;
   expiresAt: number;
+  unresolvedAt?: number;
   settledAt: number | null;
 }
 
@@ -185,6 +187,7 @@ export class TokenLeaseLedger {
   setLimit(input: SetLimitInput): Promise<BucketSnapshot>;
   reserve(input: ReserveInput): Promise<LeaseResult>;
   commit(input: CommitInput): Promise<LeaseResult>;
+  markUnresolved(input: ReleaseInput): Promise<LeaseResult>;
   release(input: ReleaseInput): Promise<LeaseResult>;
   reapExpired(input: BucketInput): Promise<ReapResult>;
   inspect(input: BucketInput): Promise<BucketSnapshot>;

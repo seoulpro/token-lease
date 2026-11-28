@@ -138,6 +138,10 @@ test("persisted lease timelines must be reachable through ledger transitions", (
     (state) => { state.leases.reserved.createdAt = 31; },
     (state) => { state.leases.reserved.expiresAt = 20; },
     (state) => { state.leases.reserved.expiresAt = 30; },
+    (state) => { state.leases.reserved.state = "unresolved"; },
+    (state) => { state.leases.reserved.unresolvedAt = 21; },
+    (state) => { state.leases.committed.unresolvedAt = 16; },
+    (state) => { state.leases.committed.unresolvedAt = 20; },
     (state) => { state.leases.committed.settledAt = 20; },
     (state) => { state.leases.released.settledAt = 41; },
     (state) => {

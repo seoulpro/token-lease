@@ -96,6 +96,11 @@ test(
       assert.equal(new Set(repeated.map(({ lease }) => lease.id)).size, 1);
       assert.equal(repeated.at(-1)?.bucket.reservedTokens, 40);
 
+      const submitted = { bucket: "idempotent", leaseId: repeated[0].lease.id };
+      const held = await left.markUnresolved(submitted);
+      assert.deepEqual(await createLedger().markUnresolved(submitted), held);
+      assert.equal(held.bucket.reservedTokens, 40);
+
       const idempotentCommits = await Promise.all([
         left.commit({
           bucket: "idempotent",
